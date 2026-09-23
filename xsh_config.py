@@ -60,7 +60,15 @@ def resolve_server(name: str, config: Dict[str, Any]) -> Optional[ServerInfo]:
     """Return ServerInfo for name, or None if not found. Exits on config errors."""
     servers = config.get("servers") or {}
     if name not in servers:
-        return None
+        raw = (config.get("jumphosts") or {}).get(name)
+        if raw is None:
+            return None
+        return ServerInfo(
+            host=raw["host"],
+            user=raw["user"],
+            password=raw.get("password"),
+            port=int(raw.get("port", 22)),
+        )
 
     raw = servers[name]
     jump = None

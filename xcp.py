@@ -2,15 +2,96 @@
 """xcp — SCP wrapper with automatic password and jump-host handling."""
 
 import os
+import re
 import sys
 import subprocess
-from typing import List, Tuple
+from pathlib import Path
+from typing import List, Set, Tuple
 
 from xsh_config import load_config, resolve_server, ServerInfo
 from xsh import _write_temp_password, _build_proxy_command, _check_sshpass
 
 # Flags that consume the next argument
 _SCP_OPTION_FLAGS = {"-F", "-i", "-J", "-l", "-o", "-P", "-S"}
+
+# Flags that already pin the transfer protocol, so the fallback must keep out.
+_PROTOCOL_FLAGS = {"-O", "-s"}
+
+# Servers whose sshd has no SFTP subsystem, learnt at the first failed transfer.
+# QNX ADCUs are the usual case: sshd ships without sftp-server, while scp from
+# OpenSSH 9 speaks SFTP by default and dies with an unhelpful "Connection
+# closed".
+_LEGACY_CACHE = Path.home() / ".config" / "xsh" / "scp_legacy_servers"
+
+# Symptoms of that, as the client reports them. Matched case-insensitively
+# against the failed attempt's stderr.
+_NO_SFTP_SIGNS = (
+    "connection closed",
+    "subsystem request failed",
+    "sftp-server",
+    "protocol error",
+)
+
+
+def _load_legacy_servers() -> Set[str]:
+    try:
+        return {
+            line.strip()
+            for line in _LEGACY_CACHE.read_text().splitlines()
+            if line.strip()
+        }
+    except OSError:
+        return set()
+
+
+def _remember_legacy_server(name: str) -> None:
+    known = _load_legacy_servers()
+    if name in known:
+        return
+    known.add(name)
+    try:
+        _LEGACY_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        _LEGACY_CACHE.write_text("\n".join(sorted(known)) + "\n")
+    except OSError:
+        # A cache that cannot be written only costs one extra attempt next time.
+        pass
+
+
+def _scp_supports_legacy_protocol() -> bool:
+    """True when the local scp accepts -O (OpenSSH 8.6+)."""
+    try:
+        usage = subprocess.run(
+            ["scp"], capture_output=True, text=True, timeout=10
+        ).stderr
+    except (OSError, subprocess.SubprocessError):
+        return False
+    match = re.search(r"usage: scp \[-([0-9A-Za-z]+)\]", usage)
+    return bool(match) and "O" in match.group(1)
+
+
+def _with_legacy_flag(cmd: List[str]) -> List[str]:
+    """Insert -O right after the scp executable."""
+    out = list(cmd)
+    out.insert(out.index("scp") + 1, "-O")
+    return out
+
+
+def _run_scp(cmd: List[str], capture_stderr: bool) -> Tuple[int, str]:
+    """Run one scp attempt.
+
+    stderr is captured rather than inherited only while a retry is still
+    possible, so a failure that is about to be retried does not print a
+    misleading error first.
+    """
+    if not capture_stderr:
+        return subprocess.run(cmd).returncode, ""
+    result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
+    return result.returncode, result.stderr or ""
+
+
+def _looks_like_missing_sftp(stderr_text: str) -> bool:
+    lowered = stderr_text.lower()
+    return any(sign in lowered for sign in _NO_SFTP_SIGNS)
 
 
 def is_remote_token(token: str) -> bool:
@@ -66,7 +147,7 @@ def _extract_positional(argv: List[str]) -> List[str]:
 
 
 def _exec_scp(server_map, scp_flags, argv):
-    """Build and exec the scp command with rewrites for known servers."""
+    """Build and run the scp command with rewrites for known servers."""
     # Pick any server for the connection params (upload or download, one jump config)
     server_name = next(iter(server_map))
     info = server_map[server_name]
@@ -114,19 +195,49 @@ def _exec_scp(server_map, scp_flags, argv):
             else:
                 cmd.append(token)
 
-        if not temp_files:
-            os.execvp(cmd[0], cmd)
-            return
-
-        _check_sshpass()
-        result = subprocess.run(cmd)
-        sys.exit(result.returncode)
+        sys.exit(_dispatch_scp(cmd, server_name, needs_password=bool(temp_files)))
     finally:
         for f in temp_files:
             try:
                 os.unlink(f)
             except OSError:
                 pass
+
+
+def _dispatch_scp(cmd: List[str], server_name: str, needs_password: bool) -> int:
+    """Run scp, falling back to the legacy protocol for SFTP-less servers.
+
+    The fallback is learnt, not configured: the first transfer to such a server
+    pays one failed attempt, and every later one goes straight to -O.
+    """
+    if needs_password:
+        _check_sshpass()
+
+    pinned = any(flag in _PROTOCOL_FLAGS for flag in cmd)
+    if not pinned and server_name in _load_legacy_servers():
+        cmd = _with_legacy_flag(cmd)
+        pinned = True
+
+    retry_possible = not pinned and _scp_supports_legacy_protocol()
+    code, stderr_text = _run_scp(cmd, capture_stderr=retry_possible)
+    if code == 0 or not retry_possible:
+        sys.stderr.write(stderr_text)
+        return code
+
+    if not _looks_like_missing_sftp(stderr_text):
+        sys.stderr.write(stderr_text)
+        return code
+
+    sys.stderr.write(
+        f"xcp: '{server_name}' appears to have no SFTP subsystem; "
+        "retrying with the legacy scp protocol (-O)\n"
+    )
+    retry_code, _ = _run_scp(_with_legacy_flag(cmd), capture_stderr=False)
+    if retry_code == 0:
+        _remember_legacy_server(server_name)
+    else:
+        sys.stderr.write(stderr_text)
+    return retry_code
 
 
 def main():

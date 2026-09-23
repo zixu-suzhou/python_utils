@@ -55,6 +55,19 @@ def test_resolve_direct_server_no_password(config_file):
     assert info.password is None
     assert info.jump is None
 
+def test_resolve_jumphost_as_direct_target(config_file):
+    info = resolve_server("jmp1", load_config(config_file))
+    assert info == ServerInfo(
+        host="10.190.161.169", user="env1szh", password="jumppass", port=22
+    )
+
+def test_server_name_takes_precedence_over_jumphost(config_file):
+    cfg = load_config(config_file)
+    cfg["jumphosts"]["bench01"] = {"host": "other", "user": "other"}
+    info = resolve_server("bench01", cfg)
+    assert info is not None
+    assert info.host == "10.178.235.54"
+
 
 def test_resolve_server_with_jump_and_passwords(config_file):
     cfg = load_config(config_file)
