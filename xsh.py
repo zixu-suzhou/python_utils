@@ -97,13 +97,14 @@ def _exec_ssh(info: ServerInfo, ssh_flags: List[str], remote_cmd: List[str]):
             cmd += ["sshpass", "-f", target_tmp]
         cmd += ["ssh"]
 
+        cmd += [
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+        ]
+
         if info.jump:
             proxy = _build_proxy_command(info.jump, jump_tmp)
-            cmd += [
-                "-o", f"ProxyCommand={proxy}",
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "UserKnownHostsFile=/dev/null",
-            ]
+            cmd += ["-o", f"ProxyCommand={proxy}"]
 
         if info.port != 22:
             cmd += ["-p", str(info.port)]

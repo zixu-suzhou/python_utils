@@ -170,13 +170,14 @@ def _exec_scp(server_map, scp_flags, argv):
             cmd += ["sshpass", "-f", target_tmp]
         cmd += ["scp"]
 
+        cmd += [
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+        ]
+
         if info.jump:
             proxy = _build_proxy_command(info.jump, jump_tmp)
-            cmd += [
-                "-o", f"ProxyCommand={proxy}",
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "UserKnownHostsFile=/dev/null",
-            ]
+            cmd += ["-o", f"ProxyCommand={proxy}"]
 
         if info.port != 22:
             cmd += ["-P", str(info.port)]
