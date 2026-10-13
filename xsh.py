@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """xsh — SSH wrapper with automatic password and jump-host handling."""
 
 import os

@@ -14,6 +14,11 @@ if ! command -v sshpass &>/dev/null; then
     echo "  Install with: sudo apt install sshpass"
 fi
 
+# xsh/xcp are pinned to the system interpreter so an active venv/conda cannot shadow it
+if ! /usr/bin/python3 -c 'import yaml' &>/dev/null; then
+    echo "WARNING: system python3 lacks PyYAML. Install with: sudo apt install python3-yaml"
+fi
+
 # Create ~/.local/bin if needed
 mkdir -p "$BIN_DIR"
 
