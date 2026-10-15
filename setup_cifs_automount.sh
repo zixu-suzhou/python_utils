@@ -1,14 +1,14 @@
 #!/bin/bash
-# Configure persistent (systemd automount) CIFS mounts for 03_Exchange and Parking.
+# Configure persistent (systemd automount) CIFS mounts for 03_Exchange, 04_PER and Parking.
 #
 # Usage: sudo ./setup_cifs_automount.sh [username]     (default: current user)
 #
-# Creates /etc/cifs-<user>.cred (mode 600, root-owned) and adds fstab entries with
-# x-systemd.automount, so the shares are mounted lazily on first access instead of
-# blocking boot when the network isn't up yet.
+# Adds fstab entries with x-systemd.automount + sec=krb5,cruid=<uid>: the share is
+# mounted on first access using that user's Kerberos ticket (/tmp/krb5cc_<uid>,
+# obtained and renewed by sssd at login), so no password is stored on disk.
+# Access before a ticket exists fails; `kinit` and access again.
 #
-# Idempotent: re-running replaces the managed fstab block and rewrites the password.
-# Re-run this after changing your domain password.
+# Idempotent: re-running replaces the managed fstab block.
 
 set -euo pipefail
 
@@ -18,7 +18,6 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 USERNAME="${1:-${SUDO_USER:-$(id -un)}}"
-CRED_FILE="/etc/cifs-${USERNAME}.cred"
 MARKER="# >>> cifs automount (managed by setup_cifs_automount.sh) >>>"
 MARKER_END="# <<< cifs automount <<<"
 
@@ -28,24 +27,11 @@ GID_N="$(id -g "$USERNAME")"
 # share|mountpoint
 SHARES=(
     '//szh0fs07.APAC.BOSCH.COM/xccn_2409_165$|/mnt/03_Exchange'
+    '//szh0fs07.APAC.BOSCH.COM/xccn_2110_192$|/mnt/04_PER'
     '//szh-soc4.apac.bosch.com/urmszh_i_2006_014$|/mnt/Parking'
 )
 
-read -rsp "Domain password for APAC\\${USERNAME}: " PASSWORD
-echo
-
-echo "Writing $CRED_FILE"
-umask 077
-cat > "$CRED_FILE" <<CRED
-username=${USERNAME}
-domain=APAC
-password=${PASSWORD}
-CRED
-chown root:root "$CRED_FILE"
-chmod 600 "$CRED_FILE"
-unset PASSWORD
-
-OPTS="credentials=${CRED_FILE},vers=3.1.1,uid=${UID_N},gid=${GID_N},file_mode=0755,dir_mode=0755,soft,_netdev,nofail,x-systemd.automount,x-systemd.idle-timeout=600"
+OPTS="sec=krb5,cruid=${UID_N},vers=3.1.1,uid=${UID_N},gid=${GID_N},file_mode=0755,dir_mode=0755,soft,_netdev,nofail,x-systemd.automount,x-systemd.idle-timeout=600"
 
 BACKUP="/etc/fstab.bak.$(date +%Y%m%d%H%M%S)"
 cp -a /etc/fstab "$BACKUP"

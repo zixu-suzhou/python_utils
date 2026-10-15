@@ -1,29 +1,47 @@
 #!/bin/bash
-# Usage: ./mount_cifs.sh <username> <mount_point>
-# Example: ./mount_cifs.sh dnb1szh /mnt/fvp
-# please install sudo apt install cifs-utils first
-# Real server: \\szh0fs07.APAC.BOSCH.COM\xccn_2409_165$
+# Mount Bosch CIFS shares with the current Kerberos ticket (run `kinit` first).
+# Usage: ./cifs_mount.sh [name ...]      (default: all)
+# Names: 03_Exchange 04_PER Parking
+# Requires: sudo apt install cifs-utils keyutils krb5-user
+#
+# DFS paths are mounted via their resolved real share; the kernel cannot follow
+# bosch.com DFS referrals with krb5. Resolve a new one with:
+#   smbclient //si-bcd146.apac.bosch.com/DfsCN --use-kerberos=required -c 'cd <path>'
+# and read the "Unable to follow dfs referral [...]" line.
 
 set -euo pipefail
 
-SHARE_PATH="//szh0fs07.APAC.BOSCH.COM/xccn_2409_165$"
+declare -A SHARES=(
+    # \\bosch.com\dfsrb\DfsCN\DIV\XC\Engineering\domain\AS-ENG\03_Exchange
+    [03_Exchange]='//szh0fs07.APAC.BOSCH.COM/xccn_2409_165$'
+    # \\bosch.com\dfsrb\DfsCN\DIV\XC\Engineering\domain\WAVE3\04_PER
+    [04_PER]='//szh0fs07.APAC.BOSCH.COM/xccn_2110_192$'
+    # \\abtvdfs2.de.bosch.com\ismdfs\loc\szh\DA\Parking
+    [Parking]='//szh-soc4.apac.bosch.com/urmszh_i_2006_014$'
+)
 
-if [[ $# -ne 2 ]]; then
-    echo "Usage: $0 <username> <mount_point>"
-    echo "Example: $0 dnb1szh /mnt/fvp"
+if ! klist -s; then
+    echo "No valid Kerberos ticket, run: kinit $(id -un)@APAC.BOSCH.COM" >&2
     exit 1
 fi
 
-USERNAME="$1"
-MOUNT_POINT="$2"
+names=("$@")
+[[ ${#names[@]} -eq 0 ]] && names=(03_Exchange 04_PER Parking)
 
-if [[ ! -d "$MOUNT_POINT" ]]; then
-    echo "Creating mount point: $MOUNT_POINT"
-    sudo mkdir -p "$MOUNT_POINT"
-fi
+opts="sec=krb5,cruid=$(id -u),vers=3.1.1,uid=$(id -u),gid=$(id -g),file_mode=0755,dir_mode=0755,soft"
 
-echo "Mounting $SHARE_PATH -> $MOUNT_POINT"
-sudo mount -t cifs "$SHARE_PATH" "$MOUNT_POINT" \
-    -o username="$USERNAME",workgroup=APAC,vers=3.1.1,uid="$(id -u)",gid="$(id -g)"
-
-echo "Done. Mounted at $MOUNT_POINT"
+for name in "${names[@]}"; do
+    share="${SHARES[$name]:-}"
+    if [[ -z "$share" ]]; then
+        echo "Unknown share: $name (known: ${!SHARES[*]})" >&2
+        exit 1
+    fi
+    mp="/mnt/$name"
+    if mountpoint -q "$mp"; then
+        echo "$mp already mounted"
+        continue
+    fi
+    sudo mkdir -p "$mp"
+    echo "Mounting $share -> $mp"
+    sudo mount -t cifs "$share" "$mp" -o "$opts"
+done
