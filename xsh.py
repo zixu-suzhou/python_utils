@@ -73,6 +73,10 @@ def _wrap_bg_command(remote_cmd: List[str], bg_log: str) -> List[str]:
 
 
 def main():
+    if sys.argv[1:2] == ["probe"]:
+        from xsh_probe import main as probe_main
+        sys.exit(probe_main(sys.argv[2:]))
+
     ssh_flags, server_name, remote_cmd, bg_log = parse_xsh_args(sys.argv[1:])
     if bg_log is not None:
         if not remote_cmd:
@@ -94,13 +98,17 @@ def main():
 
 def _write_temp_password(password: str) -> str:
     fd, path = tempfile.mkstemp(prefix="xsh_")
-    os.chmod(path, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(password)
+    try:
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(password)
+    except BaseException:
+        os.unlink(path)
+        raise
     return path
 
 
-def _build_proxy_command(jump: JumpInfo, jump_tmp: Optional[str]) -> str:
+def _build_proxy_command(jump: JumpInfo, jump_tmp: Optional[str], extra_flags=()) -> str:
     inner = []
     if jump_tmp:
         inner += ["sshpass", "-f", jump_tmp]
@@ -109,10 +117,11 @@ def _build_proxy_command(jump: JumpInfo, jump_tmp: Optional[str]) -> str:
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
     ]
+    inner.extend(extra_flags)
     if jump.port != 22:
         inner += ["-p", str(jump.port)]
     inner.append(f"{jump.user}@{jump.host}")
-    return " ".join(inner)
+    return shlex.join(inner)
 
 
 def _exec_ssh(info: ServerInfo, ssh_flags: List[str], remote_cmd: List[str]):
