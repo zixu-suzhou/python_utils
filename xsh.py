@@ -2,6 +2,7 @@
 """xsh — SSH wrapper with automatic password and jump-host handling."""
 
 import os
+import shlex
 import sys
 import shutil
 import tempfile
@@ -17,16 +18,31 @@ _SSH_OPTION_FLAGS = {
 }
 
 
-def parse_xsh_args(argv: List[str]) -> Tuple[List[str], str, List[str]]:
+def parse_xsh_args(argv: List[str]) -> Tuple[List[str], str, List[str], Optional[str]]:
     """Parse xsh arguments.
 
-    Returns (ssh_flags, server_name, remote_cmd).
+    Returns (ssh_flags, server_name, remote_cmd, bg_log).
     Exits if no server name is provided.
     """
     ssh_flags = []
+    bg_log: Optional[str] = None
     i = 0
     while i < len(argv):
         token = argv[i]
+        if token == "--bg":
+            if i + 1 >= len(argv):
+                print("xsh: --bg requires a remote log path", file=sys.stderr)
+                sys.exit(1)
+            bg_log = argv[i + 1]
+            i += 2
+            continue
+        if token.startswith("--bg="):
+            bg_log = token.split("=", 1)[1]
+            if not bg_log:
+                print("xsh: --bg requires a remote log path", file=sys.stderr)
+                sys.exit(1)
+            i += 1
+            continue
         if token.startswith("-"):
             ssh_flags.append(token)
             if token in _SSH_OPTION_FLAGS and i + 1 < len(argv):
@@ -35,21 +51,42 @@ def parse_xsh_args(argv: List[str]) -> Tuple[List[str], str, List[str]]:
         else:
             server_name = token
             remote_cmd = argv[i + 1:]
-            return ssh_flags, server_name, remote_cmd
+            return ssh_flags, server_name, remote_cmd, bg_log
         i += 1
 
-    print("xsh: no server name provided\nUsage: xsh [ssh-flags] <server> [command]",
+    print("xsh: no server name provided\nUsage: xsh [--bg <remote_log>] [ssh-flags] <server> [command]",
           file=sys.stderr)
     sys.exit(1)
 
 
+def _wrap_bg_command(remote_cmd: List[str], bg_log: str) -> List[str]:
+    """Detach a remote command with closed stdio so ssh returns immediately with its PID."""
+    raw = " ".join(remote_cmd)
+    q_cmd = shlex.quote(raw)
+    q_log = shlex.quote(bg_log)
+    wrapped = (
+        f"if command -v setsid >/dev/null 2>&1; then "
+        f"setsid sh -c {q_cmd} </dev/null >{q_log} 2>&1 & "
+        f"else nohup sh -c {q_cmd} </dev/null >{q_log} 2>&1 & fi; echo $!"
+    )
+    return [wrapped]
+
+
 def main():
-    ssh_flags, server_name, remote_cmd = parse_xsh_args(sys.argv[1:])
+    ssh_flags, server_name, remote_cmd, bg_log = parse_xsh_args(sys.argv[1:])
+    if bg_log is not None:
+        if not remote_cmd:
+            print("xsh: --bg requires a remote command", file=sys.stderr)
+            sys.exit(1)
+        if "-n" not in ssh_flags:
+            ssh_flags = ["-n"] + ssh_flags
+        remote_cmd = _wrap_bg_command(remote_cmd, bg_log)
+
     cfg = load_config()
     info = resolve_server(server_name, cfg)
 
     if info is None:
-        os.execvp("ssh", ["ssh"] + sys.argv[1:])
+        os.execvp("ssh", ["ssh"] + ssh_flags + [server_name] + remote_cmd)
         return  # unreachable
 
     _exec_ssh(info, ssh_flags, remote_cmd)
