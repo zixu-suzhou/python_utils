@@ -177,6 +177,9 @@ def main(argv=None):
     parser.add_argument('--kb', type=Path, default=DEFAULT_KB, help='host inventory Markdown page')
     args = parser.parse_args(argv)
     cfg = load_config()
+    # YAML loads numeric aliases such as `65` as int; xsh argv is always str.
+    for section in ('servers', 'jumphosts'):
+        cfg[section] = {str(k): v for k, v in (cfg.get(section) or {}).items()}
     kb = _read_kb(args.kb)
     with _without_proxies() as env:
         probe = partial(_probe, cfg=cfg, kb=kb, env=env)
@@ -184,7 +187,7 @@ def main(argv=None):
             report = probe(args.alias)
             report.show()
             return int(report.code)
-        aliases = sorted(set(cfg.get('servers') or {}) | set(cfg.get('jumphosts') or {}))
+        aliases = sorted({*cfg['servers'], *cfg['jumphosts']})
         status = 0
         with ThreadPoolExecutor(max_workers=8) as pool:
             for report in pool.map(probe, aliases):
