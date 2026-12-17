@@ -1,13 +1,14 @@
 #!/bin/bash
 # Mount Bosch CIFS shares with the current Kerberos ticket (run `kinit` first).
 # Usage: ./cifs_mount.sh [name ...]      (default: all)
-# Names: 03_Exchange 04_PER Parking
+# Names: 03_Exchange 04_PER Parking common
 # Requires: sudo apt install cifs-utils keyutils krb5-user
 #
 # DFS paths are mounted via their resolved real share; the kernel cannot follow
 # bosch.com DFS referrals with krb5. Resolve a new one with:
 #   smbclient //si-bcd146.apac.bosch.com/DfsCN --use-kerberos=required -c 'cd <path>'
-# and read the "Unable to follow dfs referral [...]" line.
+# and read the "Unable to follow dfs referral [...]" line. If smbclient follows it
+# silently, mount the DFS path once and read the share from /proc/fs/cifs/DebugData.
 
 set -euo pipefail
 
@@ -18,6 +19,8 @@ declare -A SHARES=(
     [04_PER]='//szh0fs07.APAC.BOSCH.COM/xccn_2110_192$'
     # \\abtvdfs2.de.bosch.com\ismdfs\loc\szh\DA\Parking
     [Parking]='//szh-soc4.apac.bosch.com/urmszh_i_2006_014$'
+    # \\bosch.com\dfsrb\DfsCN\LOC\Szh\Common
+    [common]='//szh0fs06.apac.bosch.com/common$'
 )
 
 if ! klist -s; then
@@ -26,7 +29,7 @@ if ! klist -s; then
 fi
 
 names=("$@")
-[[ ${#names[@]} -eq 0 ]] && names=(03_Exchange 04_PER Parking)
+[[ ${#names[@]} -eq 0 ]] && names=(03_Exchange 04_PER Parking common)
 
 opts="sec=krb5,cruid=$(id -u),vers=3.1.1,uid=$(id -u),gid=$(id -g),file_mode=0755,dir_mode=0755,soft"
 
