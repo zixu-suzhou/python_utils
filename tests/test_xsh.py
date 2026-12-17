@@ -97,3 +97,22 @@ def test_exec_ssh_jump_both_passwords_calls_subprocess():
         proxy_idx = cmd.index("-o") + 1
         assert "sshpass" in cmd[proxy_idx]   # jump password in ProxyCommand
         assert "sshpass" in cmd[0]           # target password via outer sshpass
+
+
+def test_nested_hop_runs_ssh_on_the_jump_host():
+    from xsh import nested_hop
+    jump = JumpInfo(host="10.0.0.2", user="jumper", password="pw")
+    info = ServerInfo(host="192.168.2.1", user="root", jump=jump, nested=True)
+    outer, flags, remote = nested_hop(info, [], ["echo", "a b; ls"])
+    assert (outer.host, outer.user, outer.password, outer.jump) == ("10.0.0.2", "jumper", "pw", None)
+    assert flags == []
+    assert remote == ["ssh root@192.168.2.1 'echo a b; ls'"]
+
+
+def test_nested_hop_interactive_allocates_ttys():
+    from xsh import nested_hop
+    info = ServerInfo(host="192.168.2.1", user="root", port=2200,
+                      jump=JumpInfo(host="10.0.0.2", user="jumper"), nested=True)
+    _, flags, remote = nested_hop(info, ["-v"], [])
+    assert flags == ["-t", "-v"]
+    assert remote == ["ssh -t -p 2200 root@192.168.2.1"]

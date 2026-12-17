@@ -25,6 +25,9 @@ class ServerInfo:
     password: Optional[str] = None
     port: int = 22
     jump: Optional[JumpInfo] = None
+    # Reach the target by running ssh on the jump host instead of tunnelling
+    # through it, for targets that only accept keys held on the jump host.
+    nested: bool = False
 
 
 DEFAULT_CONFIG = Path.home() / ".config" / "xsh" / "hosts.yaml"
@@ -90,10 +93,19 @@ def resolve_server(name: str, config: Dict[str, Any]) -> Optional[ServerInfo]:
             port=int(j.get("port", 22)),
         )
 
+    nested = bool(raw.get("nested", False))
+    if nested and (jump is None or raw.get("password")):
+        print(
+            f"xsh: nested server '{name}' needs a jump and authenticates from it (no password)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     return ServerInfo(
         host=raw["host"],
         user=raw["user"],
         password=raw.get("password"),
         port=int(raw.get("port", 22)),
         jump=jump,
+        nested=nested,
     )

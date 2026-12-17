@@ -114,3 +114,13 @@ def test_bad_permissions_prints_warning(tmp_path, capsys):
     load_config(p)  # should not raise, just warn
     captured = capsys.readouterr()
     assert "warning" in captured.err.lower() or "permission" in captured.err.lower()
+
+
+def test_nested_server_requires_jump_and_no_password():
+    from xsh_config import resolve_server
+    cfg = {"jumphosts": {"j": {"host": "h", "user": "u"}},
+           "servers": {"ok": {"host": "b", "user": "root", "jump": "j", "nested": True},
+                       "bad": {"host": "b", "user": "root", "nested": True}}}
+    assert resolve_server("ok", cfg).nested is True
+    with pytest.raises(SystemExit):
+        resolve_server("bad", cfg)

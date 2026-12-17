@@ -3,13 +3,14 @@
 
 import os
 import re
+import shlex
 import sys
 import subprocess
 from pathlib import Path
 from typing import List, Set, Tuple
 
 from xsh_config import load_config, resolve_server, ServerInfo
-from xsh import _write_temp_password, _build_proxy_command, _check_sshpass
+from xsh import _write_temp_password, _build_proxy_command, _check_sshpass, jump_as_server, run_ssh
 
 # Flags that consume the next argument
 _SCP_OPTION_FLAGS = {"-F", "-i", "-J", "-l", "-o", "-P", "-S"}
@@ -148,6 +149,11 @@ def _extract_positional(argv: List[str]) -> List[str]:
 
 def _exec_scp(server_map, scp_flags, argv):
     """Build and run the scp command with rewrites for known servers."""
+    sys.exit(_run_scp_job(server_map, scp_flags, argv))
+
+
+def _run_scp_job(server_map, scp_flags, argv) -> int:
+    """Build and run one scp transfer for known servers; return its exit code."""
     # Pick any server for the connection params (upload or download, one jump config)
     server_name = next(iter(server_map))
     info = server_map[server_name]
@@ -196,7 +202,7 @@ def _exec_scp(server_map, scp_flags, argv):
             else:
                 cmd.append(token)
 
-        sys.exit(_dispatch_scp(cmd, server_name, needs_password=bool(temp_files)))
+        return _dispatch_scp(cmd, server_name, needs_password=bool(temp_files))
     finally:
         for f in temp_files:
             try:
@@ -262,7 +268,53 @@ def main():
     # Preserve original positional argument order so that downloads (remote first,
     # local last) are not silently reversed into uploads.
     positional_argv = _extract_positional(sys.argv[1:])
+    nested = [name for name, info in server_map.items() if info.nested]
+    if nested:
+        if len(remote_tokens) != 1:
+            print("xcp: a nested server must be the only remote side of a transfer",
+                  file=sys.stderr)
+            sys.exit(1)
+        sys.exit(_run_nested_scp(nested[0], server_map[nested[0]], scp_flags, positional_argv))
     _exec_scp(server_map, scp_flags, positional_argv)
+
+
+# scp flags without values that also make sense for the inner hop on the jump host.
+_INNER_SCP_FLAGS = {"-r", "-p", "-q"}
+
+
+def _run_nested_scp(name: str, info: ServerInfo, scp_flags: List[str], argv: List[str]) -> int:
+    """Copy via a staging dir on the jump host, whose own ssh setup reaches the target.
+
+    The inner hop always uses the legacy scp protocol: nested targets so far are
+    QNX boards without an SFTP subsystem.
+    """
+    jump = jump_as_server(info)
+    jump_key = f"{name}-jump"
+    stage = run_ssh(jump, [], ["mktemp -d /tmp/xcp_nested.XXXXXX"],
+                    capture_output=True, text=True).stdout.strip()
+    if not stage.startswith("/tmp/xcp_nested."):
+        print(f"xcp: cannot create a staging dir on the jump host of '{name}'", file=sys.stderr)
+        return 1
+
+    inner_scp = shlex.join(
+        ["scp", "-O"] + [f for f in scp_flags if f in _INNER_SCP_FLAGS]
+        + (["-P", str(info.port)] if info.port != 22 else []))
+    stage_glob = shlex.quote(stage) + "/*"
+    remote_idx = next(i for i, t in enumerate(argv) if is_remote_token(t))
+    remote_path = argv[remote_idx].partition(":")[2]
+    target = shlex.quote(f"{info.user}@{info.host}:{remote_path}")
+    try:
+        if remote_idx == len(argv) - 1:  # upload
+            code = _run_scp_job({jump_key: jump}, scp_flags, argv[:-1] + [f"{jump_key}:{stage}/"])
+            if code == 0:
+                code = run_ssh(jump, [], [f"{inner_scp} {stage_glob} {target}"]).returncode
+        else:  # download
+            code = run_ssh(jump, [], [f"{inner_scp} {target} {shlex.quote(stage)}/"]).returncode
+            if code == 0:
+                code = _run_scp_job({jump_key: jump}, scp_flags, [f"{jump_key}:{stage}/*", argv[-1]])
+        return code
+    finally:
+        run_ssh(jump, [], [f"rm -rf {shlex.quote(stage)}"])
 
 
 if __name__ == "__main__":
