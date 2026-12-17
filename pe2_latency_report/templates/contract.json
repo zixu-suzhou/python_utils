@@ -1,0 +1,9 @@
+{
+  "name": "pr57-model-stage-v1",
+  "source_revisions": ["9a8fcc29f6ce85ae57620c5d0c1b8c5c010b1c14", "7e75a3c42e518a5d7b06929f9b98ba7eaa495b84"],
+  "debug_to_model_slots": [0, 1, 2, 3, 4, 7, 5, 6],
+  "reference_view": "front_wide_reset_optical_h110",
+  "provenance": "Frozen writer contracts and native MOT per-view identity checks from the accepted 1117 combined vehicle recordings.",
+  "endpoints": "UNOA trajectory sendChunk return; LCC same-source MOT/Static/OCC latest sendChunk return; no PnP",
+  "clock_scope": "Row status/identity/boundaries plus exact-key causal checks; independent physical PTP precision is not inferred."
+}
